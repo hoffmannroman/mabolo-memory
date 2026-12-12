@@ -667,6 +667,38 @@ def test_the_hook_prints_a_payload_a_client_can_read(tmp_path, capsys, monkeypat
     assert "Deep work after 20:00" in out["hookSpecificOutput"]["additionalContext"]
 
 
+def test_the_hook_names_the_machine_it_runs_on(tmp_path, capsys, monkeypatch):
+    """Every session has to know which machine it is on, without guessing."""
+    monkeypatch.setenv("MABOLO_HOST", "Laptop")
+    _, out, _ = session_start(tmp_path, capsys, monkeypatch)
+    text = out["hookSpecificOutput"]["additionalContext"]
+    assert "Machine: laptop, no profile under hosts/ yet" in text
+
+
+def test_the_hook_hands_over_this_machines_profile(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    made = hook_vault(tmp_path)
+    (made.root / "hosts" / "testbox.md").write_text(
+        entry_text(area="hosts", title="testbox", description="Profile of the test box"),
+        encoding="utf-8",
+    )
+    assert main(["hook", "session-start", str(made.root)]) == 0
+    text = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert "Machine: testbox, its profile is hosts/testbox" in text
+    assert "- testbox: Profile of the test box" in text
+
+
+def test_context_takes_a_machine_by_hand_and_no_machine_at_all(vault, capsys):
+    context_vault(vault)
+    assert main(["context", str(vault.root), "--no-clock", "--host", "phone"]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[1] == "Machine: phone, no profile under hosts/ yet"
+    assert ", machine phone," in out
+    assert main(["context", str(vault.root), "--no-clock", "--no-host"]) == 0
+    out = capsys.readouterr().out
+    assert "Machine:" not in out and ", no machine," in out
+
+
 def test_the_hook_exits_zero_when_the_vault_cannot_be_read(tmp_path, capsys, monkeypatch):
     """A memory that can stop a session from starting is worse than no memory."""
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))

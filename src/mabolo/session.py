@@ -115,12 +115,14 @@ def start(
     no_project: bool = False,
     target_tokens: int = context.DEFAULT_TARGET_TOKENS,
     project_tokens: int = context.DEFAULT_PROJECT_TOKENS,
+    host: str | None = None,
 ) -> Start:
     """Everything a session start needs, read once and built once.
 
     `folder` is a name, not a path: which repository the session is standing in
     is the caller's question, and this only asks the vault whether a project
-    answers to that name.
+    answers to that name. `host` is the machine's name, asked by the caller for
+    the same reason: this reads files, not the system.
     """
     # No search index here: nothing in a session start searches, and the
     # projection from files to documents is what both readers of a vault share.
@@ -137,6 +139,7 @@ def start(
         target_tokens=target_tokens,
         notes=notes,
         project_tokens=project_tokens,
+        host=host,
     )
     return Start(payload=payload, documents=documents, source=source)
 

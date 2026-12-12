@@ -36,6 +36,9 @@ KNOWN_TYPES = ("user", "feedback", "project", "reference")
 
 #: Areas that exist in every vault. Project areas are `project/<name>`.
 FIXED_AREAS = ("persona", "hosts", "infra", "design")
+#: The area that holds one profile per machine, named after the machine. A
+#: session start looks there for the machine it runs on.
+HOSTS_AREA = "hosts"
 PROJECT_PREFIX = "project/"
 
 #: Actor conventions from the spec: an agent, a person, an automated process.

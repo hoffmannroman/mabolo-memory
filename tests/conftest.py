@@ -23,6 +23,9 @@ def isolated_environment(tmp_path, monkeypatch):
     # start English on one machine and German on the next.
     for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
         monkeypatch.delenv(variable, raising=False)
+    # The session start names the machine it runs on, and a test must not
+    # read one header on a laptop and another on a CI runner.
+    monkeypatch.setenv("MABOLO_HOST", "testbox")
 
 
 @pytest.fixture

@@ -340,6 +340,7 @@ def _start(
         no_project=args.no_project,
         target_tokens=args.budget,
         project_tokens=args.project_budget,
+        host=None if args.no_host else ((args.host or "").strip().lower() or reports.host()),
     )
 
 
@@ -374,7 +375,8 @@ def cmd_context(args: argparse.Namespace) -> int:
     # From the payload rather than from the arguments, so the line describes
     # what was built and not what was asked for.
     where = f"project {payload.project}" if payload.project else "no active project"
-    print(f"{where}, {source}, {when}")
+    machine = f", machine {payload.host}" if payload.host else ", no machine"
+    print(f"{where}, {source}{machine}, {when}")
     if not session.has_project_area(payload):
         print(f"there is no project/{payload.project} in this vault, so nothing was added for it")
     named = f", {len(payload.named)} named only" if payload.named else ""
@@ -1563,6 +1565,8 @@ def build_parser() -> argparse.ArgumentParser:
     shown.add_argument(
         "--no-project", action="store_true", help="build the payload for no project at all"
     )
+    shown.add_argument("--host", help="the machine, default is the one this runs on")
+    shown.add_argument("--no-host", action="store_true", help="build the payload for no machine")
     shown.add_argument("--as-of", help="the moment the session starts at, default is now")
     shown.add_argument(
         "--no-clock",
@@ -1594,6 +1598,8 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("path", nargs="?", help="the vault, default is the configured one")
     start.add_argument("--project", help="the project, default is the folder the session is in")
     start.add_argument("--no-project", action="store_true", help="no project at all")
+    start.add_argument("--host", help="the machine, default is the one this runs on")
+    start.add_argument("--no-host", action="store_true", help="no machine at all")
     start.add_argument(
         "--no-clock", action="store_true", help="do not read the clock, so nothing counts as recent"
     )

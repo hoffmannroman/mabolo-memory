@@ -17,10 +17,13 @@ mabolo context path/to/vault --project atlas    # as a session in that project s
 mabolo context --as-of 2026-09-18               # what it looked like on that day
 mabolo context --no-clock                       # nothing counts as recent
 mabolo context --no-project                     # no project at all
+mabolo context --host build-server              # as that machine sees it
+mabolo context --no-host                        # no machine at all
 ```
 
 ```
 Active project: atlas
+Machine: build-server, its profile is hosts/build-server
 
 ## Always
 - working-hours: Deep work after 20:00, reviews and replies before noon
@@ -63,7 +66,9 @@ releases are cut from main; the journal says the release moved to Friday and
 why. The first line says which project the payload was built for. Without it a line
 about a release checklist looks the same whether it arrived because the session
 is in that project or because somebody pinned it, and those are two different
-reasons to trust it.
+reasons to trust it. The second line names the machine the session runs on,
+for the same reason: a session handed every machine's profile and no word about
+which one it is on has to guess, and one did, wrongly.
 
 ## Three things can happen to an entry
 
@@ -126,9 +131,9 @@ mabolo context --why-not
 ```
 
 ```
-  old-news  no rule chose it: not pinned, not in the active project, not touched this week, named
+  old-news  no rule chose it: not pinned, not in the active project, not this machine's profile, not touched this week, named
   atlas-tone  chosen, then cut: the budget ran out before this line, named
-  beacon  no rule chose it: not pinned, not in the active project, not touched this week, and no room left for the name either
+  beacon  no rule chose it: not pinned, not in the active project, not this machine's profile, not touched this week, and no room left for the name either
 ```
 
 Two questions per entry, never folded into one: whether a rule wanted it, and
@@ -189,12 +194,16 @@ what is left.
 
 ## What gets in
 
-An entry is offered when one of three things is true, and they are checked in
+An entry is offered when one of four things is true, and they are checked in
 this order:
 
 1. **It is pinned.** `mabolo.pin: true` in the entry. This one is the core.
 2. **It belongs to the active project.**
-3. **It was touched in the last seven days**, according to the entry itself: the
+3. **It is the profile of this machine**, `hosts/<machine>`. Only the profile:
+   its topics, `hosts/<machine>-<topic>`, are named first under `also here`
+   instead, because a busy machine has a dozen of them and a line each would
+   spend the map on one area.
+4. **It was touched in the last seven days**, according to the entry itself: the
    later of `generated.at` and any `verified.at`. Both ends count: a timestamp
    in the future is not recent either, or one wrong clock would keep an entry at
    the front of every session for years.
@@ -228,6 +237,22 @@ folder.
 
 Reading the filesystem for this is the caller's job, the way reading the clock
 is. The rule itself takes a name and a list of areas and returns a name.
+
+## Which machine a session runs on
+
+Nobody types that either. It is the machine's host name, lower case and up to
+the first dot, the same name the reports branch files this machine's record
+under. Where that name is no help, a phone that calls itself `localhost` or a
+container named after its image, `MABOLO_HOST` overrides it, and `--host` and
+`--no-host` do the same for one run.
+
+```
+Machine: build-server, its profile is hosts/build-server
+Machine: laptop, no profile under hosts/ yet
+```
+
+The machine is named whether or not the vault knows it. A machine without a
+profile is still a fact a session needs, and the line says what to write.
 
 ## What is deliberately not in the rule
 

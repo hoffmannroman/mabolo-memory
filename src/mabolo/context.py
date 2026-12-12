@@ -50,7 +50,7 @@ from typing import Iterable, Sequence
 
 from .index import CHARS_PER_TOKEN, Document, entry_line, estimate_tokens, one_line
 from .journal import Note
-from .schema import PROJECT_PREFIX, as_utc
+from .schema import HOSTS_AREA, PROJECT_PREFIX, as_utc
 
 #: What the map is meant to cost. A target rather than a limit: the hard ceiling
 #: belongs to whichever client receives it, and those disagree. At the time of
@@ -108,6 +108,11 @@ FRESH_DAYS = 7
 #: which order: a new reason, a different cut order, a different window, a
 #: different meaning for one of the three states an entry can end in.
 #:
+#: A new reason raised it to 6: the profile of the machine a session runs on is
+#: chosen under `host`, between the project and the week, so on a machine with
+#: a profile one more entry is handed and everything after it sits one further
+#: down.
+#:
 #: A budget counts, which is what raised it to 5: the rule that picks entries
 #: did not change, but the room it picks into did, and that moves both which
 #: entries a session is handed and how close to the cut the survivors sit. A
@@ -120,14 +125,15 @@ FRESH_DAYS = 7
 #: is evidence that the question changed, and those two deserve different
 #: reactions. Without it, the day the rule improves reads exactly like the day
 #: it regresses.
-POLICY = 5
+POLICY = 6
 
 #: Why a line is in the index, strongest first. The order is the rule: it
 #: decides both what survives a tight budget and what the baseline compares.
 PINNED = "pinned"
 PROJECT = "project"
+HOST = "host"
 FRESH = "fresh"
-REASONS = (PINNED, PROJECT, FRESH)
+REASONS = (PINNED, PROJECT, HOST, FRESH)
 
 
 def project_for(folder: str, areas: Iterable[str]) -> str | None:
@@ -147,15 +153,38 @@ def project_for(folder: str, areas: Iterable[str]) -> str | None:
     return name if f"{PROJECT_PREFIX}{name}" in set(areas) else None
 
 
-def header(project: str | None) -> str:
-    """The first line, which names the project this payload was built for.
+def header(project: str | None, host: str | None = None, profiled: bool = False) -> str:
+    """The first lines, which name the project and the machine this was built for.
 
-    Without it the reader cannot tell why an entry is in the list. A line about
-    a release checklist looks the same whether it arrived because the session is
-    in that project or because somebody pinned it, and those are two different
-    reasons to trust it.
+    Without the project the reader cannot tell why an entry is in the list. A
+    line about a release checklist looks the same whether it arrived because the
+    session is in that project or because somebody pinned it, and those are two
+    different reasons to trust it.
+
+    **The machine is named even when the vault knows nothing about it.** A
+    session handed thirty host entries and no word about which one it runs on
+    has to guess, and it guessed wrong: it took the profile of another machine
+    for its own and filed a report under the wrong name. Saying that this
+    machine has no profile is the honest half of the same sentence, and the
+    reason one is worth writing.
     """
-    return f"Active project: {one_line(project)}" if project else "No active project"
+    first = f"Active project: {one_line(project)}" if project else "No active project"
+    if not host:
+        return first
+    name = one_line(host)
+    if profiled:
+        return f"{first}\nMachine: {name}, its profile is {HOSTS_AREA}/{name}"
+    return f"{first}\nMachine: {name}, no profile under {HOSTS_AREA}/ yet"
+
+
+def is_host_topic(document_area: str, name: str, host: str | None) -> bool:
+    """Whether an entry is about this machine without being its profile.
+
+    By the naming the area already follows: the profile is `hosts/<machine>`,
+    its topics are `hosts/<machine>-<topic>`. Exact on the prefix and the dash,
+    so a machine called `deb` does not claim `debian-mirror`.
+    """
+    return bool(host) and document_area == HOSTS_AREA and name.startswith(f"{host}-")
 
 
 #: The heading the standing rules sit under. They are not a part of the map:
@@ -349,6 +378,14 @@ class SessionIndex:
     #: Rules that asked for a seat and did not get one, with the reason.
     unseated: tuple[tuple[str, str], ...] = ()
     project_tokens: int = DEFAULT_PROJECT_TOKENS
+    #: The machine the session runs on, and whether the vault has its profile.
+    host: str | None = None
+    host_profiled: bool = False
+
+    @property
+    def top(self) -> str:
+        """The header as this payload writes it, in one spelling for every reader."""
+        return header(self.project, self.host, self.host_profiled)
 
     @property
     def shown(self) -> tuple[Line, ...]:
@@ -421,7 +458,7 @@ class SessionIndex:
         shown: dict[str, list[Line]] = {}
         for line in self.lines:
             shown.setdefault(line.area, []).append(line)
-        out: list[str] = [header(self.project), ""]
+        out: list[str] = [self.top, ""]
         if self.core:
             # Above the map and under their own heading. A reader has to be able
             # to tell a rule that always holds from an entry that happens to be
@@ -585,7 +622,7 @@ def degraded(payload: SessionIndex) -> str:
     keeping when the rest cannot be trusted. Losing the map costs a session the
     knowledge that an entry exists; losing a rule costs it the behaviour.
     """
-    out = [header(payload.project), ""]
+    out = [payload.top, ""]
     if payload.core:
         out.append(CORE_HEADING)
         out.extend(line.render() for line in payload.core)
@@ -597,7 +634,7 @@ def degraded(payload: SessionIndex) -> str:
 #: Why one entry is not a line in the payload, first cause only. The order is
 #: the order the entry met them, so a reason always names the earliest gate it
 #: failed and never a later one it would also have failed.
-NOT_CHOSEN = "no rule chose it: not pinned, not in the active project, not touched this week"
+NOT_CHOSEN = "no rule chose it: not pinned, not in the active project, not this machine's profile, not touched this week"
 CUT_BY_BUDGET = "chosen, then cut: the budget ran out before this line"
 ALSO_NAMED = ", named"
 NOT_EVEN_NAMED = ", and no room left for the name either"
@@ -645,6 +682,7 @@ def _reason(
     project: str | None,
     cutoff: dt.datetime | None,
     as_of: dt.datetime | None,
+    host: str | None = None,
 ) -> str | None:
     """Why this entry would be in the index, or None if it would not be.
 
@@ -668,6 +706,11 @@ def _reason(
         return PINNED
     if project and document.area == f"{PROJECT_PREFIX}{project}":
         return PROJECT
+    if host and document.area == HOSTS_AREA and document.name == host:
+        # The profile only, not its topics: a busy machine has a dozen of them,
+        # and a line each would spend the map on one area. The topics come
+        # first among the bare names instead, which is where a search starts.
+        return HOST
     if cutoff is not None and as_of is not None and document.at is not None:
         touched = as_utc(document.at)
         if cutoff < touched <= as_of:
@@ -747,12 +790,14 @@ def build(
     target_tokens: int = DEFAULT_TARGET_TOKENS,
     notes: Sequence[Note] = (),
     project_tokens: int = DEFAULT_PROJECT_TOKENS,
+    host: str | None = None,
 ) -> SessionIndex:
     """The session index for a vault, as a pure function of its arguments.
 
     `as_of` may be left out, and then nothing counts as recent: no clock is read
     here. A caller that wants the freshness rule says which moment it means, and
-    that is the moment the answer can be replayed at.
+    that is the moment the answer can be replayed at. `host` is the same kind of
+    argument: which machine this is gets asked by the caller, never in here.
     """
     documents = list(documents)
     counts: dict[str, int] = {}
@@ -763,7 +808,7 @@ def build(
     cutoff = moment - dt.timedelta(days=FRESH_DAYS) if moment is not None else None
     chosen: list[Line] = []
     for document in documents:
-        reason = _reason(document, project, cutoff, moment)
+        reason = _reason(document, project, cutoff, moment, host)
         if reason is None:
             continue
         chosen.append(
@@ -796,7 +841,11 @@ def build(
     # fuzz run found at 3201 against a ceiling of 3200.
     left = target_tokens - estimate_tokens(core_text + "\n\n" if core_text else "")
 
-    kept, spare = _fit(rest, counts, len(documents), left, project)
+    profiled = bool(host) and any(
+        d.area == HOSTS_AREA and d.name == host for d in documents
+    )
+    top = header(project, host, profiled)
+    kept, spare = _fit(rest, counts, len(documents), left, top)
     # Whatever the lines did not spend buys bare names, and the entries the
     # budget just cut are first in that queue: the rule had already said they
     # were worth showing, so they are the last ones to lose their name too.
@@ -807,7 +856,11 @@ def build(
         for d in documents
         if d.name not in shown_names and d.name not in {line.name for line in rest} and not d.pin
     ]
-    never_chosen.sort(key=lambda line: (line.area, line.name))
+    # This machine's topics first, so that a tight budget names them before the
+    # topics of machines the session is not on.
+    never_chosen.sort(
+        key=lambda line: (not is_host_topic(line.area, line.name, host), line.area, line.name)
+    )
     named = _fit_names(
         [*cut_first, *never_chosen], spare, counts, {line.area for line in kept}
     )
@@ -829,6 +882,8 @@ def build(
         project=project,
         target_tokens=target_tokens,
         project_tokens=project_tokens,
+        host=host or None,
+        host_profiled=profiled,
     )
 
 
@@ -862,7 +917,7 @@ def _fit(
     counts: dict[str, int],
     total: int,
     target_tokens: int,
-    project: str | None,
+    top: str,
 ) -> list[Line]:
     """As many lines as the budget holds, taken in cut order.
 
@@ -897,7 +952,7 @@ def _fit(
     would have helped: the floor is the shape of the map, not its contents. At
     the shipped budget of 800 it is far below anything a vault reaches.
     """
-    fixed = len(header(project)) + 2  # the line, its newline, and the blank one
+    fixed = len(top) + 2  # the header, its newline, and the blank line
     # The core is already paid for by the caller, which subtracted it from the
     # target. What is left here is the map.
     candidate_areas = {line.area for line in chosen}

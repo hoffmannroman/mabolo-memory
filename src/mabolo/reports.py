@@ -101,12 +101,25 @@ def reports_path() -> Path:
     return state_home() / "mabolo" / REPORTS_FILE
 
 
+#: Overrides the machine's name where the system's own is no help: a phone
+#: that calls itself `localhost`, or a container named after its image.
+HOST_VARIABLE = "MABOLO_HOST"
+
+
 def host() -> str:
-    """This machine's name, as a file name on the branch."""
-    try:
-        name = socket.gethostname().split(".")[0].lower()
-    except OSError:
-        name = ""
+    """This machine's name, as a file name on the branch and an entry name.
+
+    One answer for both, on purpose. The reports branch files a machine's record
+    as `<host>.jsonl`, and a session start looks for its profile as
+    `hosts/<host>`: if the two disagreed, a report would name one machine and
+    the session that filed it would believe it was on another.
+    """
+    name = os.environ.get(HOST_VARIABLE, "").strip().lower()
+    if not name:
+        try:
+            name = socket.gethostname().split(".")[0].lower()
+        except OSError:
+            name = ""
     return re.sub(r"[^a-z0-9-]+", "-", name).strip("-") or "unknown"
 
 
