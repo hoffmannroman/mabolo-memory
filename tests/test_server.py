@@ -205,6 +205,20 @@ def test_a_passage_that_is_not_there_is_refused(server, git_vault):
     assert "not in" in answer
 
 
+def test_an_edit_aimed_at_the_frontmatter_names_the_tools_that_change_it(server, git_vault):
+    """An agent met the bare refusal, told the person the status could not be
+    changed at all, and the person asked for a tool that already existed."""
+    written(server)
+    path = git_vault.root / "infra" / "deploy-from-main.md"
+    line = next(l for l in path.read_text(encoding="utf-8").splitlines() if l.startswith("description:"))
+    answer = call(server, "mabolo_edit", {
+        "name": "deploy-from-main", "old": line, "new": "description: something else",
+        "quote": QUOTE, "revision": frontmatter.read(path).revision,
+    })
+    assert "not in" in answer
+    assert "mabolo_describe" in answer and "mabolo_status" in answer
+
+
 def test_an_edit_needs_a_quote_of_its_own(server, git_vault):
     written(server)
     path = git_vault.root / "infra" / "deploy-from-main.md"

@@ -131,6 +131,16 @@ class Settings:
 LOADED = health.code_fingerprint()
 
 
+def _in_frontmatter(path: Path, passage: str) -> bool:
+    """Whether a passage an edit could not find is in the entry's frontmatter."""
+    try:
+        head, _ = frontmatter.split(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    wanted = passage.strip()
+    return bool(wanted) and isinstance(head, str) and wanted in head
+
+
 def _sentence(function: Callable[..., str]) -> Callable[..., str]:
     """Turn a refusal into a sentence the model can act on.
 
@@ -477,6 +487,14 @@ def _register_writing(
             entry = vault.replace_once(path, old, new)
         except PassageNotUnique as ambiguous:
             more = " Quote more of it." if ambiguous.seen > 1 else ""
+            if not ambiguous.seen and _in_frontmatter(path, old):
+                # The agent that met the bare refusal told the person the status
+                # could not be changed at all, and the person asked for a tool
+                # that already existed. The way round is named where it is needed.
+                more = (
+                    " That text is in the frontmatter, which this tool does not touch: "
+                    "use mabolo_describe for the description and mabolo_status for the status."
+                )
             return f"refused: {ambiguous}.{more}"
         wording = validate.without_links(old) != validate.without_links(new)
         if wording:
