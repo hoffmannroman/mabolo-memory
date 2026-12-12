@@ -391,6 +391,17 @@ def test_a_verdict_the_person_typed_writes_the_entry(server, git_vault, prompts,
     assert inbox.pending(git_vault.root) == []
 
 
+def test_a_german_verdict_the_person_typed_answers_the_proposal(server, git_vault, prompts, tmp_path):
+    propose(server)
+    waiting = inbox.pending(git_vault.root)[0]
+    said = f"{waiting.id} nein"
+    consent.record(said, cwd=tmp_path, session="s", directory=prompts)
+    answer = call(server, "mabolo_decide", {"id": waiting.id, "verdict": "nein", "quote": said})
+    assert f"{waiting.id} refused" in answer
+    assert not (git_vault.root / "infra" / "deploy-from-main.md").exists()
+    assert inbox.pending(git_vault.root) == []
+
+
 def test_a_verdict_that_is_neither_yes_nor_no_is_refused(server, git_vault):
     propose(server)
     waiting = inbox.pending(git_vault.root)[0]

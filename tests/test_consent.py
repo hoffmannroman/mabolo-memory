@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import os
+from pathlib import Path
 
 from mabolo import consent
 
@@ -61,13 +62,27 @@ def test_the_window_is_a_boundary_not_a_mood(tmp_path):
 
 
 def test_a_prompt_from_another_project_does_not_count(tmp_path):
-    other = tmp_path / "elsewhere"
+    here, other = tmp_path / "here", tmp_path / "elsewhere"
+    here.mkdir()
     other.mkdir()
     consent.record("remember that the pilot runs in one region", cwd=other, at=at(),
                    directory=tmp_path / "p")
     quote = "the pilot runs in one region"
-    assert not consent.check(quote, cwd=tmp_path, now=at(1), directory=tmp_path / "p").verified
+    assert not consent.check(quote, cwd=here, now=at(1), directory=tmp_path / "p").verified
     assert consent.check(quote, cwd=other, now=at(1), directory=tmp_path / "p").verified
+
+
+def test_a_prompt_typed_in_a_subfolder_counts_for_the_project(tmp_path):
+    """The hook records where the session is when the person types, which after
+    a `cd backend` is one level below where the server was started."""
+    below = tmp_path / "backend"
+    below.mkdir()
+    consent.record("remember that the pilot runs in one region", cwd=below, at=at(),
+                   directory=tmp_path / "p")
+    quote = "the pilot runs in one region"
+    assert consent.check(quote, cwd=tmp_path, now=at(1), directory=tmp_path / "p").verified
+    assert not consent.check(quote, cwd=below / "deeper", now=at(1),
+                             directory=tmp_path / "p").verified, "never upwards"
 
 
 def test_the_host_can_name_the_session_and_a_cd_stops_mattering(tmp_path, monkeypatch):
@@ -139,11 +154,12 @@ def test_a_refusal_names_the_directory_that_filtered_the_sentence(tmp_path):
     sentences the person really had typed, because the agent had cd'd into a
     subdirectory in between.
     """
-    other = tmp_path / "elsewhere"
+    here, other = tmp_path / "here", tmp_path / "elsewhere"
+    here.mkdir()
     other.mkdir()
     consent.record("remember that the pilot runs in one region", cwd=other, at=at(),
                    directory=tmp_path / "p")
-    given = consent.check("the pilot runs in one region", cwd=tmp_path, now=at(1),
+    given = consent.check("the pilot runs in one region", cwd=here, now=at(1),
                           directory=tmp_path / "p")
     assert not given.verified
     assert str(other) in given.reason
@@ -291,3 +307,104 @@ def test_the_sender_cannot_spell_the_tag_away(tmp_path):
     """The client writes the wrapper, not whoever sent the message, so the
     check is evidence about where the text came from. Casing is not a way out."""
     assert consent.relayed('<CROSS-SESSION-MESSAGE from="x">hello</CROSS-SESSION-MESSAGE>')
+
+
+# The client process: which conversations belong to the server's own client
+
+
+def test_a_session_begun_after_the_server_counts_through_the_client(tmp_path, monkeypatch):
+    """`/clear` gives the conversation a new id and leaves the server holding the
+    old one. The client process is the same, and the note says so."""
+    consent.record("an earlier thing that was said", cwd=tmp_path, at=at(),
+                   session="old", client=("900@1", "800@1"), directory=tmp_path / "p")
+    consent.record("okay, write that into the memory now", cwd=tmp_path, at=at(1),
+                   session="new", client=("901@5", "900@1"), directory=tmp_path / "p")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "old")
+    quote = "write that into the memory now"
+    assert not consent.check(quote, cwd=tmp_path, now=at(2), directory=tmp_path / "p").verified
+    given = consent.check(quote, cwd=tmp_path, now=at(2), directory=tmp_path / "p", client="900@1")
+    assert given.verified
+    assert given.session == consent.session_id("new")
+
+
+def test_a_parallel_session_in_the_same_directory_stays_out(tmp_path, monkeypatch):
+    """Another client process, another conversation, even with a shared ancestor
+    further up: the editor both of them run in is not either of them."""
+    consent.record("an earlier thing that was said", cwd=tmp_path, at=at(),
+                   session="mine", client=("900@1", "700@1"), directory=tmp_path / "p")
+    consent.record("okay, write that into the memory now", cwd=tmp_path, at=at(1),
+                   session="theirs", client=("950@1", "700@1"), directory=tmp_path / "p")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "mine")
+    given = consent.check("write that into the memory now", cwd=tmp_path, now=at(2),
+                          directory=tmp_path / "p", client="900@1")
+    assert not given.verified
+
+
+def test_a_reused_pid_is_not_the_same_client(tmp_path):
+    consent.record("okay, write that into the memory now", cwd=tmp_path, at=at(),
+                   session="old-life", client=("900@1",), directory=tmp_path / "p")
+    consent.record("something unrelated typed today", cwd=tmp_path, at=at(),
+                   session="today", client=("900@77",), directory=tmp_path / "p")
+    given = consent.check("write that into the memory now", cwd=tmp_path, now=at(1),
+                          directory=tmp_path / "p", client="900@77")
+    assert not given.verified
+
+
+def test_a_claimed_session_is_not_widened_by_the_client(tmp_path, monkeypatch):
+    consent.record("okay, write that into the memory now", cwd=tmp_path, at=at(),
+                   session="other", client=("900@1",), directory=tmp_path / "p")
+    given = consent.check("write that into the memory now", cwd=tmp_path, now=at(1),
+                          session="claimed", directory=tmp_path / "p", client="900@1")
+    assert not given.verified
+
+
+def test_the_note_keeps_the_client_and_old_notes_still_read(tmp_path):
+    where = tmp_path / "p"
+    target = consent.record("remember the nightly build", cwd=tmp_path, at=at(),
+                            client=("1@2", "3@4"), directory=where)
+    assert json.loads(target.read_text().splitlines()[-1])["client"] == ["1@2", "3@4"]
+    consent.record("remember the weekly build", cwd=tmp_path, at=at(), directory=where)
+    assert "client" not in json.loads(target.read_text().splitlines()[-1])
+    assert [p.client for p in consent._read(target)] == [("1@2", "3@4"), ()]
+
+
+def test_lineage_names_real_processes_where_the_system_says():
+    found = consent.lineage()
+    if not Path("/proc/self/stat").exists():
+        assert found == ()
+        return
+    assert found and all("@" in name for name in found)
+    assert found[0].split("@")[0] == str(os.getppid())
+    assert consent.client() == found[0]
+
+
+def test_a_stale_session_refusal_says_what_to_do(tmp_path, monkeypatch):
+    """Six refusals went out with the generic sentence because the explanation
+    searched only the stale session's file."""
+    consent.record("an earlier thing that was said", cwd=tmp_path, at=at(),
+                   session="old", directory=tmp_path / "p")
+    consent.record("okay, write that into the memory now", cwd=tmp_path, at=at(1),
+                   session="new", directory=tmp_path / "p")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "old")
+    given = consent.check("write that into the memory now", cwd=tmp_path, now=at(2),
+                          directory=tmp_path / "p")
+    assert not given.verified
+    assert "/mcp reconnect mabolo" in given.reason
+    assert consent.session_id("new") in given.reason
+
+
+# Answers in German
+
+
+def test_ja_and_nein_answer_a_proposal(tmp_path):
+    consent.record("9f4665d6 nein, a8bf49ae ja", cwd=tmp_path, at=at(), directory=tmp_path / "p")
+    first = consent.verdict_for("9f4665d6", cwd=tmp_path, now=at(1), directory=tmp_path / "p")
+    second = consent.verdict_for("a8bf49ae", cwd=tmp_path, now=at(1), directory=tmp_path / "p")
+    assert (first.answer, second.answer) == ("no", "yes")
+
+
+def test_a_softer_german_word_is_still_no_answer(tmp_path):
+    consent.record("9f4665d6 vielleicht", cwd=tmp_path, at=at(), directory=tmp_path / "p")
+    said = consent.verdict_for("9f4665d6", cwd=tmp_path, now=at(1), directory=tmp_path / "p")
+    assert not said.given
+    assert "nein" in said.reason

@@ -134,6 +134,10 @@ class Prompt:
     cwd: str
     text: str
     session: str
+    #: The processes the hook ran under, nearest first, as `lineage` names
+    #: them. Empty for notes written before this was kept, and on a system
+    #: that does not say.
+    client: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -201,8 +205,64 @@ def relayed(text: str) -> bool:
     return bool(isinstance(text, str) and _RELAYED.search(text))
 
 
+#: How many processes up `lineage` looks. A client runs a hook through a shell
+#: or directly, so the client itself is the parent or the grandparent; one more
+#: level is room for a wrapper, and anything further up is shared by unrelated
+#: sessions (a terminal, an editor) and must not be reached.
+LINEAGE_DEPTH = 3
+
+
+def _process(pid: int) -> tuple[str, int] | None:
+    """One process as a name that outlives a reused pid, and its parent.
+
+    The start time goes into the name, read from `/proc`: a pid alone is
+    handed out again, and a note naming a process that is long gone must not
+    match the stranger that got its number. Where `/proc` is missing there is
+    no such name, and nothing is matched by process at all.
+    """
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    # The command name sits in parentheses and may itself hold spaces and
+    # parentheses, so the fields are counted from the last closing one.
+    fields = raw[raw.rfind(")") + 2:].split()
+    try:
+        return f"{pid}@{fields[19]}", int(fields[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def lineage(depth: int = LINEAGE_DEPTH) -> tuple[str, ...]:
+    """The processes above this one, nearest first, at most `depth` of them.
+
+    Written into every note by the prompt hook. The MCP server is started by the
+    same client process the hook is, so the client's name in a note is what lets
+    the server tell its own conversations from a parallel one in the same
+    directory, including the ones the client began after the server started.
+    """
+    out: list[str] = []
+    pid = os.getppid()
+    for _ in range(depth):
+        if pid <= 1:
+            break
+        found = _process(pid)
+        if found is None:
+            break
+        name, pid = found
+        out.append(name)
+    return tuple(out)
+
+
+def client() -> str:
+    """The process that started this one, as `lineage` names it, or nothing."""
+    found = lineage(1)
+    return found[0] if found else ""
+
+
 def record(text: str, *, cwd: str | Path | None = None, session: object = None,
-           at: dt.datetime | None = None, directory: Path | None = None) -> Path | None:
+           at: dt.datetime | None = None, directory: Path | None = None,
+           client: tuple[str, ...] = ()) -> Path | None:
     """Write one prompt down, and never fail the caller over it.
 
     The prompt hook runs ahead of the person's own sentence and promises not to
@@ -226,14 +286,14 @@ def record(text: str, *, cwd: str | Path | None = None, session: object = None,
     name = session_id(session)
     target = where / f"{name}.jsonl"
     moment = at or dt.datetime.now().astimezone()
-    line = json.dumps(
-        {
-            "at": moment.isoformat(timespec="seconds"),
-            "cwd": str(cwd or ""),
-            "text": redact(text)[:MAX_PROMPT_CHARS],
-        },
-        ensure_ascii=False,
-    )
+    note: dict[str, object] = {
+        "at": moment.isoformat(timespec="seconds"),
+        "cwd": str(cwd or ""),
+        "text": redact(text)[:MAX_PROMPT_CHARS],
+    }
+    if client:
+        note["client"] = list(client)
+    line = json.dumps(note, ensure_ascii=False)
     try:
         where.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as handle:
@@ -300,6 +360,23 @@ def _same_place(one: str | Path, other: str | Path) -> bool:
             return False
 
 
+def _within(typed_in: str | Path, here: str | Path) -> bool:
+    """Whether a prompt was typed in this directory or in a folder below it.
+
+    The server stands where the client was started, and the hook records where
+    the session is when the person types, which after a `cd backend` is one
+    level down. Both are the same piece of work: a sentence typed in a subfolder
+    of a project authorises a write from the project, never the other way round
+    and never from a sibling.
+    """
+    if _same_place(typed_in, here):
+        return True
+    try:
+        return Path(typed_in).resolve().is_relative_to(Path(here).resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _read(path: Path) -> list[Prompt]:
     session = path.stem
     out: list[Prompt] = []
@@ -325,7 +402,10 @@ def _read(path: Path) -> list[Prompt]:
         text = data.get("text")
         if not isinstance(text, str):
             continue
-        out.append(Prompt(at=at, cwd=str(data.get("cwd") or ""), text=text, session=session))
+        lineage_seen = data.get("client")
+        names = tuple(str(n) for n in lineage_seen) if isinstance(lineage_seen, list) else ()
+        out.append(Prompt(at=at, cwd=str(data.get("cwd") or ""), text=text, session=session,
+                          client=names))
     return out
 
 
@@ -339,13 +419,26 @@ def _session_from_host() -> str:
 
 
 def seen_prompts(*, cwd: str | Path | None = None, session: object = None, now: dt.datetime | None = None,
-         window_hours: int = WINDOW_HOURS, directory: Path | None = None) -> list[Prompt]:
+         window_hours: int = WINDOW_HOURS, directory: Path | None = None,
+         client: str = "") -> list[Prompt]:
     """The prompts a quote may be checked against, newest first.
 
     With a session named, only that session's notes count and the window does
     not apply: the client has said which conversation this is, and that is the
     stronger claim. Without one, the notes are those written in this directory
     inside the window.
+
+    **The client process names this conversation's sessions too.** A name read
+    off the host goes stale: Claude Code starts a new session on `/clear`, on
+    `--continue` and after a compaction, while the server it started keeps the
+    id it was born with. Every sentence typed after that was written under the
+    new id and checked against the old one, and every write was refused for a
+    sentence that was on disk the whole time: six reports from three machines.
+    So `client`, the process that started this server, counts as a name as
+    well. The hook writes the processes it ran under into every note, and a
+    session whose notes carry this client is one of this client's
+    conversations, whichever id it goes by now. A parallel session in the same
+    directory is another client process and stays out.
     """
     where = Path(directory) if directory else prompt_dir()
     moment = now or dt.datetime.now().astimezone()
@@ -357,27 +450,28 @@ def seen_prompts(*, cwd: str | Path | None = None, session: object = None, now: 
         files = sorted(where.glob("*.jsonl"))
     except OSError:
         return []
-    if named:
-        wanted = session_id(named)
-        mine = [f for f in files if f.stem == wanted]
-        # A name the caller gave is a claim, and an empty result is the right
-        # answer to it: that is how one session's notes stay out of another's.
-        # A name merely read off the host is a guess, and a guess with no notes
-        # behind it must not lock the person out of their own memory — fall
-        # back to the window and the directory, which is where we were before.
-        if mine or claimed:
-            files = mine
-        else:
-            named = ""
+    notes = {path: _read(path) for path in files}
+    own: set[str] = {session_id(named)} if named else set()
+    if client and not claimed:
+        own |= {path.stem for path, read in notes.items() if any(client in p.client for p in read)}
+    mine = [path for path in files if path.stem in own]
+    # A name the caller gave is a claim, and an empty result is the right
+    # answer to it: that is how one session's notes stay out of another's. A
+    # name merely read off the host or the process is a guess, and a guess with
+    # no notes behind it must not lock the person out of their own memory: fall
+    # back to the window and the directory, which is where we were before.
+    trusted = bool(mine) or bool(claimed)
+    if trusted:
+        files = mine
     prompts: list[Prompt] = []
     here = str(Path(cwd).resolve()) if cwd else ""
     cutoff = moment - dt.timedelta(hours=window_hours)
     for path in files:
-        for prompt in _read(path):
-            if not named:
+        for prompt in notes[path]:
+            if not trusted:
                 if prompt.at < cutoff:
                     continue
-                if here and prompt.cwd and not _same_place(prompt.cwd, here):
+                if here and prompt.cwd and not _within(prompt.cwd, here):
                     continue
             prompts.append(prompt)
     return sorted(prompts, key=lambda p: p.at, reverse=True)
@@ -387,6 +481,17 @@ def seen_prompts(*, cwd: str | Path | None = None, session: object = None, now: 
 #: ("ok", "fine", "not that one") is a word a model can find somewhere in a
 #: sentence and call an answer.
 VERDICTS = ("yes", "no")
+
+#: The words that give a verdict, and the verdict each one gives. The same two
+#: answers in the two languages this memory is written in, not softer ones:
+#: "ja" and "nein" are as unmistakable as "yes" and "no", and a person who
+#: speaks German was refused for answering in it.
+VERDICT_WORDS = {"yes": "yes", "no": "no", "ja": "yes", "nein": "no"}
+
+
+def verdict_word(word: str) -> str:
+    """The verdict a word gives, or the empty string when it gives none."""
+    return VERDICT_WORDS.get(word.strip().casefold(), "")
 
 _HEX = re.compile(r"^[0-9a-f]+$")
 _PUNCTUATION = ".,:;!?()[]{}<>\"'`"
@@ -425,11 +530,11 @@ def _answers_beside(words: list[str], position: int) -> list[str]:
     ambiguous and refuse itself. The "yes" plainly belongs to the id before it.
     """
     found: list[str] = []
-    after = words[position + 1] if position + 1 < len(words) else ""
-    if after in VERDICTS:
+    after = verdict_word(words[position + 1]) if position + 1 < len(words) else ""
+    if after:
         found.append(after)
-    before = words[position - 1] if position >= 1 else ""
-    if before in VERDICTS:
+    before = verdict_word(words[position - 1]) if position >= 1 else ""
+    if before:
         claimed = position >= 2 and _HEX.match(words[position - 2]) and len(words[position - 2]) >= 4
         if not claimed:
             found.append(before)
@@ -437,7 +542,8 @@ def _answers_beside(words: list[str], position: int) -> list[str]:
 
 
 def verdict_for(id: str, *, cwd: str | Path | None = None, session: object = None,
-                now: dt.datetime | None = None, directory: Path | None = None) -> Verdict:
+                now: dt.datetime | None = None, directory: Path | None = None,
+                client: str = "") -> Verdict:
     """The answer the person gave to one proposal, or why there is none.
 
     The answer is read out of the notes and never taken from the call. That is
@@ -454,7 +560,8 @@ def verdict_for(id: str, *, cwd: str | Path | None = None, session: object = Non
     if len(wanted) < 4 or not _HEX.match(wanted):
         return Verdict(reason=f"{id!r} is not a proposal id")
     seen: dict[str, tuple[Prompt, str]] = {}
-    for prompt in seen_prompts(cwd=cwd, session=session, now=now, directory=directory):
+    for prompt in seen_prompts(cwd=cwd, session=session, now=now, directory=directory,
+                               client=client):
         words = _tokens(prompt.text)
         for position, word in enumerate(words):
             # The person types as much of the id as they need, so the word is a
@@ -468,8 +575,8 @@ def verdict_for(id: str, *, cwd: str | Path | None = None, session: object = Non
         return Verdict(
             reason=(
                 f"no prompt on this machine answers {wanted}. A proposal is answered by the "
-                f"person writing its id and {' or '.join(VERDICTS)} next to it, as in "
-                f"\"{wanted} yes\""
+                f"person writing its id and {' or '.join(VERDICT_WORDS)} next to it, as in "
+                f"\"{wanted} yes\" or \"{wanted} nein\""
             )
         )
     if len(seen) > 1:
@@ -485,7 +592,7 @@ def verdict_for(id: str, *, cwd: str | Path | None = None, session: object = Non
 
 def check(quote: str, *, cwd: str | Path | None = None, session: object = None,
           now: dt.datetime | None = None, directory: Path | None = None,
-          minimum: int = MIN_QUOTE_CHARS) -> Consent:
+          minimum: int = MIN_QUOTE_CHARS, client: str = "") -> Consent:
     """Whether this sentence was typed by a person, and where it was seen.
 
     `minimum` is the floor, and it is a parameter for exactly one caller. A
@@ -507,7 +614,8 @@ def check(quote: str, *, cwd: str | Path | None = None, session: object = None,
             ),
         )
     wanted = text.casefold()
-    for prompt in seen_prompts(cwd=cwd, session=session, now=now, directory=directory):
+    for prompt in seen_prompts(cwd=cwd, session=session, now=now, directory=directory,
+                               client=client):
         if wanted in normalise(prompt.text).casefold():
             return Consent(quote=text, verified=True, at=prompt.at, session=prompt.session)
     return Consent(quote=text, verified=False, reason=_why_not(wanted, cwd=cwd, now=now,
@@ -530,18 +638,23 @@ def _why_not(wanted: str, *, cwd: str | Path | None, now: dt.datetime | None,
     """
     generic = ("no prompt on this machine holds that sentence. The quote has to be what the "
                "person typed, word for word, in this session")
+    # Every file, read directly. Through `seen_prompts` this search inherited
+    # the session it was meant to look past: with a stale session name it read
+    # one old file, found nothing, and every refusal said only the generic
+    # sentence, which is how six of them went unexplained.
+    where = Path(directory) if directory else prompt_dir()
     try:
-        elsewhere = [p for p in seen_prompts(cwd=None, now=now, directory=directory,
-                                             window_hours=_FOREVER_HOURS)
-                     if wanted in normalise(p.text).casefold()]
+        everything = [p for path in sorted(where.glob("*.jsonl")) for p in _read(path)]
     except OSError:
         return generic
+    elsewhere = sorted((p for p in everything if wanted in normalise(p.text).casefold()),
+                       key=lambda p: p.at, reverse=True)
     if not elsewhere:
         return generic
     prompt = elsewhere[0]
     moment = now or dt.datetime.now().astimezone()
     here = str(Path(cwd).resolve()) if cwd else ""
-    if here and prompt.cwd and not _same_place(prompt.cwd, here):
+    if here and prompt.cwd and not _within(prompt.cwd, here):
         return (
             f"the person did type that sentence, but in {prompt.cwd} — this check ran in "
             f"{here}, and a sentence counts in the directory it was typed in. Do not retry "
@@ -552,4 +665,10 @@ def _why_not(wanted: str, *, cwd: str | Path | None, now: dt.datetime | None,
             f"the person did type that sentence, but at {prompt.at:%Y-%m-%d %H:%M}, which is "
             f"older than the {WINDOW_HOURS} hour window. Ask them to say it again"
         )
-    return generic
+    return (
+        f"the person did type that sentence, in session {prompt.session}, and this server "
+        "counts the sessions of the client that started it. If that is this conversation, "
+        "begun anew by /clear or a resume, the server still holds the old one: ask the "
+        "person to run `/mcp reconnect mabolo`, then try once more. If it is another "
+        "session, ask them to say it here"
+    )

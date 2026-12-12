@@ -537,9 +537,9 @@ def _verdicts(words: list[str]) -> list[tuple[str, bool]]:
         raise MaboloError("every id needs an answer: `mabolo inbox a3f2 yes 7c01 no`")
     out: list[tuple[str, bool]] = []
     for wanted, said in zip(words[0::2], words[1::2]):
-        answer = said.strip().lower()
-        if answer not in ("yes", "no"):
-            raise MaboloError(f"{said!r} is not an answer. It is yes or no.")
+        answer = consent.verdict_word(said)
+        if not answer:
+            raise MaboloError(f"{said!r} is not an answer. It is yes or no, ja or nein.")
         out.append((wanted, answer == "yes"))
     return out
 
@@ -983,6 +983,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         read_only=bool(args.read_only),
         cwd=Path.cwd(),
         session=args.session or None,
+        client=consent.client(),
     )
     build(vault, settings).run("stdio")
     return EXIT_OK
@@ -1078,7 +1079,8 @@ def _prompt_payload(args: argparse.Namespace) -> str:
         # time; the note is what a write tool checks a quote against later, and
         # tying it to the tier that usually stays silent would mean the gate
         # only works on the prompts that happened to find an entry.
-        consent.record(prompt, cwd=event.get("cwd"), session=event.get("session_id"))
+        consent.record(prompt, cwd=event.get("cwd"), session=event.get("session_id"),
+                       client=consent.lineage())
     config_path = _config_path(args) or default_config_path()
     if not args.path and not config_path.exists():
         # Silence, not the sentence the session start gives. That one is said

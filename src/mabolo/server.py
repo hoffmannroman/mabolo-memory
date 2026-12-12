@@ -120,6 +120,10 @@ class Settings:
     session: str | None = None
     #: Where the prompt notes live. Only a test points this somewhere else.
     prompts: Path | None = None
+    #: The process that started this server, as `consent.lineage` names it:
+    #: how the sessions this client began after it started are told apart from
+    #: a parallel one in the same directory.
+    client: str = ""
 
 
 #: The code this server loaded, taken when the module is imported, which is
@@ -177,7 +181,8 @@ def build(vault: Vault, settings: Settings) -> MCPServer:
 
     def consent_for(quote: str) -> consent.Consent:
         return consent.check(
-            quote, cwd=settings.cwd, session=settings.session, directory=settings.prompts
+            quote, cwd=settings.cwd, session=settings.session, directory=settings.prompts,
+            client=settings.client,
         )
 
     def commit(changes: list[write.Change], message: str, kind: str = "write") -> write.Result:
@@ -623,7 +628,7 @@ def _register_writing(
         """Answer a proposal the person has just decided about, by its id.
 
         Only for a sentence in which the person names the proposal themselves,
-        for example "a3f2 yes" or "reject 7c01". The id is the evidence: a hex
+        for example "a3f2 yes" or "7c01 nein". The id is the evidence: a hex
         string a machine generated is a signature of having looked at the
         inbox, where a bare "yes" is a signature of nothing. Do not shorten,
         expand or tidy what they wrote, and do not answer a proposal they did
@@ -632,8 +637,8 @@ def _register_writing(
         A yes writes the entry and the answer in one commit. A no writes only
         the answer, and the sentence the proposal quoted is never recorded.
         """
-        wanted = verdict.strip().lower()
-        if wanted not in consent.VERDICTS:
+        wanted = consent.verdict_word(verdict)
+        if not wanted:
             return f"refused: a verdict is {' or '.join(consent.VERDICTS)}."
         # Brought up to date first, so that an id answered on another machine is
         # not resolved from a copy of the branch that still lists it.
@@ -646,6 +651,7 @@ def _register_writing(
             session=settings.session,
             directory=settings.prompts,
             minimum=proposal.MIN_PREFIX,
+            client=settings.client,
         )
         if not given.verified:
             return refuse(given)
@@ -658,6 +664,7 @@ def _register_writing(
             cwd=settings.cwd,
             session=settings.session,
             directory=settings.prompts,
+            client=settings.client,
         )
         if not said.given:
             return f"nothing was written: {said.reason}"

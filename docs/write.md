@@ -67,9 +67,24 @@ even when it finds nothing; a name merely read off the host is a guess, so if
 that session has no notes yet the server falls back rather than refusing
 everything.
 
+**The client process counts as a name too.** The host's session id goes stale:
+Claude Code begins a new session on `/clear`, on `--continue` and after a
+compaction, while the server it started keeps the id it was born with. Every
+sentence typed after that was written under the new id and checked against the
+old one, and writes were refused for sentences that were on disk the whole time.
+So the prompt hook writes the processes it ran under into every note, by pid and
+start time so that a reused pid is a different process, and the server counts
+every session whose notes carry the process that started it. A parallel session
+in the same directory runs under another client process and stays out. Where
+the system does not say (no `/proc`), nothing is matched this way and the rules
+above are all there is; a refusal then names the session the sentence was typed
+in and says that `/mcp reconnect mabolo` hands the server the current one.
+
 The fallback is the older, weaker claim: "this sentence, typed in this
-directory, within the last twelve hours". Notes from another directory do not
-count, and notes older than the window do not either.
+directory, within the last twelve hours". A folder below it counts as this
+directory, because the hook records where the session stands when the person
+types and that is one `cd backend` down; a folder beside it or above it does
+not, and notes older than the window do not either.
 
 Until 2026-09-22 this document said a client starts the server without telling
 it which session it belongs to. That was true of the protocol and false of the
@@ -293,6 +308,7 @@ in March is recognised when it comes back in June.
 ```bash
 mabolo inbox                 # what is waiting
 mabolo inbox a3f2 yes 7c01 no
+mabolo inbox a3f2 ja 7c01 nein   # the same, in German
 ```
 
 A yes writes the entry and the line recording it in one commit, because two
@@ -304,7 +320,8 @@ sentence a proposal quoted is never written there: a refusal is often precisely
 
 Through MCP the same answer needs the sentence you typed, and the answer is read
 out of that sentence rather than taken from the call. The word has to stand next
-to the id, so "a3f2 yes" answers and "a3f2 yesterday we looked at it" does not,
+to the id, so "a3f2 yes" or "a3f2 nein" answers and "a3f2 yesterday we looked
+at it" does not,
 and one sentence answering two proposals answers each the way you wrote it: a
 call claiming yes for the one you refused is turned down naming what you said.
 An id you answered both ways is refused rather than resolved, and at the
